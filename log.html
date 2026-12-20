@@ -150,7 +150,8 @@
     </div>
     <div>
       <label for="e-employee">Employee</label>
-      <input type="text" id="e-employee" maxlength="80" autocomplete="off" aria-describedby="e-employee-err">
+      <input type="text" id="e-employee" list="e-employee-list" maxlength="80" autocomplete="off" aria-describedby="e-employee-err">
+      <datalist id="e-employee-list"></datalist>
       <p class="err" id="e-employee-err"></p>
     </div>
     <fieldset>
@@ -168,7 +169,8 @@
     </div>
     <div>
       <label for="e-manager">Manager</label>
-      <input type="text" id="e-manager" maxlength="80" autocomplete="off" aria-describedby="e-manager-err">
+      <input type="text" id="e-manager" list="e-manager-list" maxlength="80" autocomplete="off" aria-describedby="e-manager-err">
+      <datalist id="e-manager-list"></datalist>
       <p class="err" id="e-manager-err"></p>
     </div>
     <div>
@@ -260,6 +262,10 @@ function group() {
     p.last = Math.max(0, ...p.entries.map(e => e.time || 0));
     return p;
   }).sort((a, b) => a.name.localeCompare(b.name));
+  const opts = names => names.map(n => Object.assign(document.createElement("option"), { value: n }));
+  $("e-employee-list").replaceChildren(...opts(people.map(p => p.name).filter(n => n !== "(no name)")));
+  const managers = [...new Set(entries.map(e => e.manager.trim().replace(/\s+/g, " ")).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  $("e-manager-list").replaceChildren(...opts(managers));
 }
 
 function renderList() {

@@ -45,6 +45,9 @@
   }
   .seg input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
   .seg label:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .check { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 10px 0 0; min-height: 32px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .hint { color: var(--muted); font-size: 0.9rem; margin: 4px 0 0; }
   :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   [aria-invalid=true] { border-color: var(--bad) !important; }
   .err { color: var(--bad); font-size: 0.9rem; margin: 6px 0 0; }
@@ -61,6 +64,7 @@
 </style>
 <style>
   .hint { color: var(--muted); font-size: 0.9rem; margin: 0 0 8px; }
+  .newname { font-weight: 600; }
   #paste { min-height: 160px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.95rem; }
   #preview:empty { display: none; }
   .summary { font-weight: 600; margin: 0 0 8px; }
@@ -81,8 +85,16 @@
   <div id="status" role="status" aria-live="polite"></div>
   <form id="form" novalidate>
     <div>
+      <label for="pin">Staff PIN</label>
+      <input type="password" id="pin" maxlength="40" autocomplete="off" aria-describedby="pin-hint pin-err">
+      <p class="err" id="pin-err"></p>
+      <label class="check"><input type="checkbox" id="remember"> Remember PIN on this device</label>
+      <p class="hint" id="pin-hint">Enter the PIN first to get name suggestions and check names.</p>
+    </div>
+    <div>
       <label for="manager">Manager</label>
-      <input type="text" id="manager" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="manager-err">
+      <input type="text" id="manager" list="manager-list" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="manager-err">
+      <datalist id="manager-list"></datalist>
       <p class="err" id="manager-err"></p>
     </div>
     <div>
@@ -95,11 +107,6 @@
     <div>
       <label for="comments">Comment for every row <span class="opt">(optional)</span></label>
       <input type="text" id="comments" maxlength="500" autocomplete="off">
-    </div>
-    <div>
-      <label for="pin">Staff PIN</label>
-      <input type="password" id="pin" maxlength="40" autocomplete="off" aria-describedby="pin-err">
-      <p class="err" id="pin-err"></p>
     </div>
     <button type="submit" id="save">Save entries</button>
   </form>
@@ -200,8 +207,10 @@ function render() {
       tr.append(cell("td", r.line), cell("td", "", "num"), cell("td", "Skipped: no amount", "note"));
     } else {
       if (r.problem) tr.className = "bad";
+      const isNew = !r.problem && knownEmployees.size && !knownEmployees.has(r.employee.toLowerCase());
+      const note = r.problem || [isNew ? "New name: check spelling" : "", r.extra].filter(Boolean).join(" · ");
       tr.append(cell("td", r.employee || "(blank)"), cell("td", money(r.amount), "num"),
-                cell("td", r.problem || r.extra, "note"));
+                cell("td", note, "note" + (isNew ? " newname" : "")));
     }
     tbody.append(tr);
   }
@@ -212,8 +221,61 @@ function render() {
   table.append(thead, tbody, foot);
   wrap.append(table);
   preview.append(wrap);
+  const newCount = knownEmployees.size ? good.filter(r => !knownEmployees.has(r.employee.toLowerCase())).length : 0;
+  if (newCount) preview.append(cell("p", `${newCount} ${newCount === 1 ? "name isn't" : "names aren't"} in the log yet. If that's a typo, fix it in the box above; new employees are fine.`, "hint"));
   if (skipped.length) preview.append(cell("p", `Lines without an amount, such as a header row, are skipped.`, "hint"));
 }
+
+// Name suggestions: loaded from the sheet once the PIN is entered
+const PIN_KEY = "tiplog-pin";
+const store = {
+  get() { try { return localStorage.getItem(PIN_KEY) || ""; } catch (e) { return ""; } },
+  set(v) { try { v ? localStorage.setItem(PIN_KEY, v) : localStorage.removeItem(PIN_KEY); } catch (e) {} }
+};
+let knownEmployees = new Set();
+let namesFor = "";
+function fillList(id, names) {
+  const list = $(id);
+  if (!list) return;
+  list.replaceChildren(...names.map(n => Object.assign(document.createElement("option"), { value: n })));
+}
+async function loadNames() {
+  const pin = $("pin").value.trim();
+  if (!pin || pin === namesFor || !SCRIPT_URL.startsWith("https://script.google.com/")) return;
+  namesFor = pin;
+  try {
+    const response = await fetch(SCRIPT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "names", pin })
+    });
+    const result = await response.json();
+    if (result.ok) {
+      fillList("employee-list", result.employees);
+      fillList("manager-list", result.managers);
+      knownEmployees = new Set(result.employees.map(n => n.toLowerCase()));
+      setError("pin", "");
+      if ($("remember").checked) store.set(pin);
+      if (typeof onNames === "function") onNames();
+    } else if (result.code === "pin") {
+      namesFor = "";
+      store.set("");
+      setError("pin", result.error);
+    } else {
+      namesFor = "";
+    }
+  } catch (e) {
+    namesFor = ""; // try again next time
+  }
+}
+function rememberAfterSave(pin) {
+  store.set($("remember").checked ? pin : "");
+}
+$("pin").addEventListener("change", loadNames);
+$("remember").addEventListener("change", () => { if (!$("remember").checked) store.set(""); else if (namesFor) store.set(namesFor); });
+if (store.get()) { $("pin").value = store.get(); $("remember").checked = true; loadNames(); }
+
+const onNames = () => render();
 $("paste").addEventListener("input", () => { render(); show("", ""); });
 
 if (!SCRIPT_URL.startsWith("https://script.google.com/")) {
@@ -233,12 +295,12 @@ form.addEventListener("submit", async event => {
   const bad = rows.filter(r => r.problem && r.problem !== "skip");
 
   const errors = {
+    pin: pin ? "" : "Enter the staff PIN.",
     manager: manager ? "" : "Enter the manager's name.",
     paste: !rows.length ? "Paste the names and amounts."
          : bad.length ? `Fix the ${bad.length === 1 ? "row" : "rows"} in red first.`
          : !good.length ? "No amounts were found. Copy both the name and amount columns."
-         : good.length > MAX_ROWS ? `Paste ${MAX_ROWS} people or fewer at a time.` : "",
-    pin: pin ? "" : "Enter the staff PIN."
+         : good.length > MAX_ROWS ? `Paste ${MAX_ROWS} people or fewer at a time.` : ""
   };
   for (const id in errors) setError(id, errors[id]);
   const firstBad = Object.keys(errors).find(id => errors[id]);
@@ -269,6 +331,8 @@ form.addEventListener("submit", async event => {
     const result = await response.json();
     if (result.ok) {
       pending = null;
+      rememberAfterSave(pin);
+      namesFor = ""; loadNames();
       show("ok", `Saved ${entries.length} cash-in ${entries.length === 1 ? "entry" : "entries"}, ${money(total)} total.`);
       $("paste").value = "";
       $("comments").value = "";

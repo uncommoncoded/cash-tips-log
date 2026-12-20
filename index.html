@@ -45,6 +45,9 @@
   }
   .seg input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
   .seg label:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .check { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 10px 0 0; min-height: 32px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .hint { color: var(--muted); font-size: 0.9rem; margin: 4px 0 0; }
   :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   [aria-invalid=true] { border-color: var(--bad) !important; }
   .err { color: var(--bad); font-size: 0.9rem; margin: 6px 0 0; }
@@ -66,8 +69,16 @@
   <div id="status" role="status" aria-live="polite"></div>
   <form id="form" novalidate>
     <div>
+      <label for="pin">Staff PIN</label>
+      <input type="password" id="pin" maxlength="40" autocomplete="off" aria-describedby="pin-hint pin-err">
+      <p class="err" id="pin-err"></p>
+      <label class="check"><input type="checkbox" id="remember"> Remember PIN on this device</label>
+      <p class="hint" id="pin-hint">Enter the PIN first to get name suggestions.</p>
+    </div>
+    <div>
       <label for="employee">Employee</label>
-      <input type="text" id="employee" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="employee-err">
+      <input type="text" id="employee" list="employee-list" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="employee-err">
+      <datalist id="employee-list"></datalist>
       <p class="err" id="employee-err"></p>
     </div>
     <fieldset>
@@ -85,17 +96,13 @@
     </div>
     <div>
       <label for="manager">Manager</label>
-      <input type="text" id="manager" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="manager-err">
+      <input type="text" id="manager" list="manager-list" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="manager-err">
+      <datalist id="manager-list"></datalist>
       <p class="err" id="manager-err"></p>
     </div>
     <div>
       <label for="comments">Comments <span class="opt">(optional)</span></label>
       <textarea id="comments" maxlength="500" rows="2"></textarea>
-    </div>
-    <div>
-      <label for="pin">Staff PIN</label>
-      <input type="password" id="pin" maxlength="40" autocomplete="off" aria-describedby="pin-err">
-      <p class="err" id="pin-err"></p>
     </div>
     <button type="submit" id="save">Save entry</button>
   </form>
@@ -132,6 +139,56 @@ if (!SCRIPT_URL.startsWith("https://script.google.com/")) {
   saveBtn.disabled = true;
 }
 
+
+// Name suggestions: loaded from the sheet once the PIN is entered
+const PIN_KEY = "tiplog-pin";
+const store = {
+  get() { try { return localStorage.getItem(PIN_KEY) || ""; } catch (e) { return ""; } },
+  set(v) { try { v ? localStorage.setItem(PIN_KEY, v) : localStorage.removeItem(PIN_KEY); } catch (e) {} }
+};
+let knownEmployees = new Set();
+let namesFor = "";
+function fillList(id, names) {
+  const list = $(id);
+  if (!list) return;
+  list.replaceChildren(...names.map(n => Object.assign(document.createElement("option"), { value: n })));
+}
+async function loadNames() {
+  const pin = $("pin").value.trim();
+  if (!pin || pin === namesFor || !SCRIPT_URL.startsWith("https://script.google.com/")) return;
+  namesFor = pin;
+  try {
+    const response = await fetch(SCRIPT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "names", pin })
+    });
+    const result = await response.json();
+    if (result.ok) {
+      fillList("employee-list", result.employees);
+      fillList("manager-list", result.managers);
+      knownEmployees = new Set(result.employees.map(n => n.toLowerCase()));
+      setError("pin", "");
+      if ($("remember").checked) store.set(pin);
+      if (typeof onNames === "function") onNames();
+    } else if (result.code === "pin") {
+      namesFor = "";
+      store.set("");
+      setError("pin", result.error);
+    } else {
+      namesFor = "";
+    }
+  } catch (e) {
+    namesFor = ""; // try again next time
+  }
+}
+function rememberAfterSave(pin) {
+  store.set($("remember").checked ? pin : "");
+}
+$("pin").addEventListener("change", loadNames);
+$("remember").addEventListener("change", () => { if (!$("remember").checked) store.set(""); else if (namesFor) store.set(namesFor); });
+if (store.get()) { $("pin").value = store.get(); $("remember").checked = true; loadNames(); }
+
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (saveBtn.disabled) return;
@@ -145,10 +202,10 @@ form.addEventListener("submit", async event => {
     pin: $("pin").value.trim()
   };
   const errors = {
+    pin: entry.pin ? "" : "Enter the staff PIN.",
     employee: entry.employee ? "" : "Enter the employee's name.",
     amount: entry.amount > 0 && entry.amount <= 10000 ? "" : "Enter an amount from 0.01 to 10,000, like 25.50.",
-    manager: entry.manager ? "" : "Enter the manager's name.",
-    pin: entry.pin ? "" : "Enter the staff PIN."
+    manager: entry.manager ? "" : "Enter the manager's name."
   };
   for (const id in errors) setError(id, errors[id]);
   const firstBad = Object.keys(errors).find(id => errors[id]);
@@ -173,6 +230,8 @@ form.addEventListener("submit", async event => {
     const result = await response.json();
     if (result.ok) {
       pending = null;
+      rememberAfterSave(entry.pin);
+      if (!knownEmployees.has(entry.employee.toLowerCase())) { namesFor = ""; loadNames(); }
       const dollars = entry.amount.toLocaleString("en-US", { style: "currency", currency: "USD" });
       show("ok", `Saved: ${dollars} ${entry.direction}, ${entry.employee}.`);
       for (const id of ["employee", "amount", "comments"]) $(id).value = "";
