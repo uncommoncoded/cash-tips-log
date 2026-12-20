@@ -118,10 +118,10 @@
     <button type="submit" id="save">Save entry</button>
   </form>
 </main>
+<script src="config.js"></script>
 <script>
-// ▼▼▼ PASTE YOUR APPS SCRIPT WEB APP URL BETWEEN THE QUOTES ▼▼▼
-const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxhZ5b80vR-oLEKrnOuNH_j310hAviH2b7cvqvGRH2Pq_j_Ydlqo4y9KLy3H27SZm_C2w/exec";
-// ▲▲▲ It starts with https://script.google.com/ and ends with /exec ▲▲▲
+// The web app URL lives in config.js, so it only has to be changed in one place
+const SCRIPT_URL = String(window.TIPLOG_SCRIPT_URL || "").trim();
 
 const $ = id => document.getElementById(id);
 const form = $("form"), statusBox = $("status"), saveBtn = $("save");
@@ -146,7 +146,7 @@ function newId() {
 }
 
 if (!SCRIPT_URL.startsWith("https://script.google.com/")) {
-  show("bad", "This form isn't connected to the sheet yet. Add your web app URL to index.html.");
+  show("bad", "This form isn't connected to the sheet yet. Add your web app URL to config.js.");
   saveBtn.disabled = true;
 }
 
