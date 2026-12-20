@@ -95,6 +95,19 @@
   .danger { background: transparent; color: var(--bad); border: 1.5px solid var(--bad); }
   .stack { display: grid; gap: 14px; }
 </style>
+
+<style>
+  .combo { position: relative; }
+  .combo-list {
+    position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+    max-height: 232px; overflow-y: auto; background: var(--card); color: var(--ink);
+    border: 1.5px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  }
+  .combo-list[hidden] { display: none; }
+  .combo-list li { padding: 12px 12px; border-radius: 7px; cursor: pointer; min-height: 44px; }
+  .combo-list li[aria-selected=true], .combo-list li:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .combo-list mark { background: none; color: inherit; font-weight: 700; }
+</style>
 </head>
 <body>
 <main>
@@ -150,8 +163,7 @@
     </div>
     <div>
       <label for="e-employee">Employee</label>
-      <input type="text" id="e-employee" list="e-employee-list" maxlength="80" autocomplete="off" aria-describedby="e-employee-err">
-      <datalist id="e-employee-list"></datalist>
+      <input type="text" id="e-employee" maxlength="80" autocomplete="off" aria-describedby="e-employee-err">
       <p class="err" id="e-employee-err"></p>
     </div>
     <fieldset>
@@ -169,8 +181,7 @@
     </div>
     <div>
       <label for="e-manager">Manager</label>
-      <input type="text" id="e-manager" list="e-manager-list" maxlength="80" autocomplete="off" aria-describedby="e-manager-err">
-      <datalist id="e-manager-list"></datalist>
+      <input type="text" id="e-manager" maxlength="80" autocomplete="off" aria-describedby="e-manager-err">
       <p class="err" id="e-manager-err"></p>
     </div>
     <div>
@@ -262,10 +273,8 @@ function group() {
     p.last = Math.max(0, ...p.entries.map(e => e.time || 0));
     return p;
   }).sort((a, b) => a.name.localeCompare(b.name));
-  const opts = names => names.map(n => Object.assign(document.createElement("option"), { value: n }));
-  $("e-employee-list").replaceChildren(...opts(people.map(p => p.name).filter(n => n !== "(no name)")));
-  const managers = [...new Set(entries.map(e => e.manager.trim().replace(/\s+/g, " ")).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  $("e-manager-list").replaceChildren(...opts(managers));
+  comboNames.employees = people.map(p => p.name).filter(n => n !== "(no name)");
+  comboNames.managers = [...new Set(entries.map(e => e.manager.trim().replace(/\s+/g, " ")).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
 function renderList() {
@@ -381,6 +390,80 @@ $("refresh").addEventListener("click", async () => {
   if (!r.ok) show("bad", r.error);
 });
 
+
+// Dropdown of names under a text box. Typing filters it; a new name can still be typed.
+const comboNames = {};
+function combo(input, source) {
+  const wrap = document.createElement("div");
+  wrap.className = "combo";
+  input.parentNode.insertBefore(wrap, input);
+  wrap.append(input);
+  const list = document.createElement("ul");
+  list.className = "combo-list";
+  list.id = input.id + "-options";
+  list.setAttribute("role", "listbox");
+  list.hidden = true;
+  wrap.append(list);
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("aria-controls", list.id);
+  let items = [], active = -1;
+
+  function close() {
+    list.hidden = true; active = -1;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  function highlight(i) {
+    active = i;
+    [...list.children].forEach((li, n) => li.setAttribute("aria-selected", n === i ? "true" : "false"));
+    if (i >= 0) { input.setAttribute("aria-activedescendant", list.children[i].id); list.children[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  }
+  function choose(name) {
+    input.value = name;
+    close();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  function open() {
+    const names = source() || [];
+    const q = input.value.trim().toLowerCase();
+    items = names.filter(n => !q || n.toLowerCase().includes(q))
+      .sort((a, b) => (q ? (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) : 0) || a.localeCompare(b));
+    if (!items.length || (items.length === 1 && items[0].toLowerCase() === q)) { close(); return; }
+    list.replaceChildren(...items.map((name, i) => {
+      const li = document.createElement("li");
+      li.id = list.id + "-" + i;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", "false");
+      const at = q ? name.toLowerCase().indexOf(q) : -1;
+      if (at >= 0) li.append(name.slice(0, at), Object.assign(document.createElement("mark"), { textContent: name.slice(at, at + q.length) }), name.slice(at + q.length));
+      else li.textContent = name;
+      li.addEventListener("pointerdown", e => e.preventDefault()); // keep the keyboard open
+      li.addEventListener("click", () => choose(name));
+      return li;
+    }));
+    active = -1;
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    requestAnimationFrame(() => list.scrollIntoView({ block: "nearest" }));
+  }
+  input.addEventListener("focus", open);
+  input.addEventListener("click", () => { if (list.hidden) open(); });
+  input.addEventListener("input", e => { if (e.isTrusted) open(); });
+  input.addEventListener("blur", () => setTimeout(close, 150));
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { e.preventDefault(); if (list.hidden) open(); else highlight(Math.min(active + 1, items.length - 1)); }
+    else if (e.key === "ArrowUp" && !list.hidden) { e.preventDefault(); highlight(Math.max(active - 1, 0)); }
+    else if (e.key === "Enter" && !list.hidden && active >= 0) { e.preventDefault(); choose(items[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  return { refresh() { if (document.activeElement === input) open(); } };
+}
+combo($("e-employee"), () => comboNames.employees);
+combo($("e-manager"), () => comboNames.managers);
+
 // Editing
 const dlg = $("editor");
 function openEditor(e) {
@@ -396,6 +479,8 @@ function openEditor(e) {
   $("e-delete").textContent = "Delete";
   delete $("e-delete").dataset.confirm;
   dlg.showModal();
+  dlg.querySelector("h2").setAttribute("tabindex", "-1");
+  dlg.querySelector("h2").focus();
 }
 function closeEditor() { dlg.close(); editing = null; }
 $("e-cancel").addEventListener("click", closeEditor);

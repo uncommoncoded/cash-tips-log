@@ -62,6 +62,19 @@
   #status.ok { background: var(--ok-bg); }
   #status.bad { background: var(--bad-bg); color: var(--bad); }
 </style>
+
+<style>
+  .combo { position: relative; }
+  .combo-list {
+    position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+    max-height: 232px; overflow-y: auto; background: var(--card); color: var(--ink);
+    border: 1.5px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  }
+  .combo-list[hidden] { display: none; }
+  .combo-list li { padding: 12px 12px; border-radius: 7px; cursor: pointer; min-height: 44px; }
+  .combo-list li[aria-selected=true], .combo-list li:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .combo-list mark { background: none; color: inherit; font-weight: 700; }
+</style>
 </head>
 <body>
 <main>
@@ -77,8 +90,7 @@
     </div>
     <div>
       <label for="employee">Employee</label>
-      <input type="text" id="employee" list="employee-list" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="employee-err">
-      <datalist id="employee-list"></datalist>
+      <input type="text" id="employee" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="employee-err">
       <p class="err" id="employee-err"></p>
     </div>
     <fieldset>
@@ -96,8 +108,7 @@
     </div>
     <div>
       <label for="manager">Manager</label>
-      <input type="text" id="manager" list="manager-list" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="manager-err">
-      <datalist id="manager-list"></datalist>
+      <input type="text" id="manager" maxlength="80" autocomplete="off" autocapitalize="words" aria-describedby="manager-err">
       <p class="err" id="manager-err"></p>
     </div>
     <div>
@@ -140,6 +151,82 @@ if (!SCRIPT_URL.startsWith("https://script.google.com/")) {
 }
 
 
+
+// Dropdown of names under a text box. Typing filters it; a new name can still be typed.
+const comboNames = {};
+function combo(input, source) {
+  const wrap = document.createElement("div");
+  wrap.className = "combo";
+  input.parentNode.insertBefore(wrap, input);
+  wrap.append(input);
+  const list = document.createElement("ul");
+  list.className = "combo-list";
+  list.id = input.id + "-options";
+  list.setAttribute("role", "listbox");
+  list.hidden = true;
+  wrap.append(list);
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("aria-controls", list.id);
+  let items = [], active = -1;
+
+  function close() {
+    list.hidden = true; active = -1;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  function highlight(i) {
+    active = i;
+    [...list.children].forEach((li, n) => li.setAttribute("aria-selected", n === i ? "true" : "false"));
+    if (i >= 0) { input.setAttribute("aria-activedescendant", list.children[i].id); list.children[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  }
+  function choose(name) {
+    input.value = name;
+    close();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  function open() {
+    const names = source() || [];
+    const q = input.value.trim().toLowerCase();
+    items = names.filter(n => !q || n.toLowerCase().includes(q))
+      .sort((a, b) => (q ? (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) : 0) || a.localeCompare(b));
+    if (!items.length || (items.length === 1 && items[0].toLowerCase() === q)) { close(); return; }
+    list.replaceChildren(...items.map((name, i) => {
+      const li = document.createElement("li");
+      li.id = list.id + "-" + i;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", "false");
+      const at = q ? name.toLowerCase().indexOf(q) : -1;
+      if (at >= 0) li.append(name.slice(0, at), Object.assign(document.createElement("mark"), { textContent: name.slice(at, at + q.length) }), name.slice(at + q.length));
+      else li.textContent = name;
+      li.addEventListener("pointerdown", e => e.preventDefault()); // keep the keyboard open
+      li.addEventListener("click", () => choose(name));
+      return li;
+    }));
+    active = -1;
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    requestAnimationFrame(() => list.scrollIntoView({ block: "nearest" }));
+  }
+  input.addEventListener("focus", open);
+  input.addEventListener("click", () => { if (list.hidden) open(); });
+  input.addEventListener("input", e => { if (e.isTrusted) open(); });
+  input.addEventListener("blur", () => setTimeout(close, 150));
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { e.preventDefault(); if (list.hidden) open(); else highlight(Math.min(active + 1, items.length - 1)); }
+    else if (e.key === "ArrowUp" && !list.hidden) { e.preventDefault(); highlight(Math.max(active - 1, 0)); }
+    else if (e.key === "Enter" && !list.hidden && active >= 0) { e.preventDefault(); choose(items[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  return { refresh() { if (document.activeElement === input) open(); } };
+}
+const combos = {
+  "employee-list": combo($("employee"), () => comboNames["employee-list"]),
+  "manager-list": combo($("manager"), () => comboNames["manager-list"]),
+};
+
 // Name suggestions: loaded from the sheet once the PIN is entered
 const PIN_KEY = "tiplog-pin";
 const store = {
@@ -149,9 +236,8 @@ const store = {
 let knownEmployees = new Set();
 let namesFor = "";
 function fillList(id, names) {
-  const list = $(id);
-  if (!list) return;
-  list.replaceChildren(...names.map(n => Object.assign(document.createElement("option"), { value: n })));
+  comboNames[id] = names;
+  if (combos[id]) combos[id].refresh();
 }
 async function loadNames() {
   const pin = $("pin").value.trim();
